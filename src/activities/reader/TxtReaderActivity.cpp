@@ -34,6 +34,7 @@
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "TxtEngineLayout.h"
+#include "TxtChapterListActivity.h"
 #include "TxtReaderMenuActivity.h"
 #include "activities/settings/TextSettingsActivity.h"  // v286：txt 也要有文字設定入口
 #include "components/UITheme.h"
@@ -1230,6 +1231,21 @@ void TxtReaderActivity::openReaderMenu() {
         }
 
         switch (static_cast<TxtReaderMenuActivity::MenuAction>(menu.action)) {
+          case TxtReaderMenuActivity::MenuAction::CHAPTERS: {
+            startActivityForResult(std::make_unique<TxtChapterListActivity>(renderer, mappedInput, txt.get(),
+                                                                            pageStartOffset_),
+                                   [this](const ActivityResult& r) {
+                                     if (!r.isCancelled && std::holds_alternative<ProgressChangeResult>(r.data)) {
+                                       const auto& p = std::get<ProgressChangeResult>(r.data);
+                                       if (p.hasByteOffset) {
+                                         jumpToOffset(p.byteOffset);
+                                         return;
+                                       }
+                                     }
+                                     requestUpdate();
+                                   });
+            return;
+          }
           case TxtReaderMenuActivity::MenuAction::GO_TO_PERCENT: {
             const size_t size = txt->getFileSize();
             const int initial = size != 0 ? static_cast<int>(pageStartOffset_ * 100 / size) : 0;

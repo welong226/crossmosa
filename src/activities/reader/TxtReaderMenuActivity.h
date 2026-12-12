@@ -29,6 +29,7 @@ class TxtReaderMenuActivity final : public Activity {
   //    （教訓 27 的反向：留著死碼 flash 收不回來，而這顆晶片的 app 槽已用 97.4%）。
   enum class MenuAction {
     GO_TO_PERCENT,
+    CHAPTERS,
     BOOKMARKS,
     TOGGLE_BOOKMARK,
     TEXT_SETTINGS,
