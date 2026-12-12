@@ -4,8 +4,12 @@
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
 
+// 定義在 TxtTranscode.cpp。非 UTF-8 的書會在快取裡產生 utf8.txt，之後閱讀都走那份。
+bool txtPrepareReadable(const std::string& sourcePath, const std::string& cacheDir, size_t sourceSize,
+                        std::string& contentPath, size_t& contentSize);
+
 Txt::Txt(std::string path, std::string cacheBasePath)
-    : filepath(std::move(path)), cacheBasePath(std::move(cacheBasePath)) {
+    : filepath(std::move(path)), contentPath_(filepath), cacheBasePath(std::move(cacheBasePath)) {
   // 共用檔柄的序列鎖（見
   // Txt.h）。在建構時建：第一次用時才建的話，兩個任務同時第一次進來會各建一次、蓋掉同一塊靜態儲存。
   // 物件不搬（unique_ptr 或區域變數），靜態儲存留在物件裡是安全的。
@@ -33,6 +37,14 @@ bool Txt::load() {
 
   fileSize = file.size();
   file.close();
+
+  setupCacheDir();
+  std::string prepared;
+  size_t preparedSize = 0;
+  if (txtPrepareReadable(filepath, cachePath, fileSize, prepared, preparedSize)) {
+    contentPath_ = std::move(prepared);
+    fileSize = preparedSize;
+  }
 
   loaded = true;
   LOG_DBG("TXT", "Loaded TXT file: %s (%zu bytes)", filepath.c_str(), fileSize);
@@ -181,7 +193,7 @@ bool Txt::seekShared(const size_t offset) const {
 
   // v120:常駐檔柄(見標頭)。第一次用時開檔,之後只 seek + read。
   if (!sharedFileOpen_) {
-    if (!Storage.openFileForRead("TXT", filepath, sharedFile_)) {
+    if (!Storage.openFileForRead("TXT", contentPath_, sharedFile_)) {
       return false;
     }
     sharedFileOpen_ = true;
@@ -192,7 +204,7 @@ bool Txt::seekShared(const size_t offset) const {
     // 失敗才真的放棄 —— 不要讓一次暫時性錯誤把整本書變成讀不到。
     sharedFile_.close();
     sharedFileOpen_ = false;
-    if (!Storage.openFileForRead("TXT", filepath, sharedFile_)) {
+    if (!Storage.openFileForRead("TXT", contentPath_, sharedFile_)) {
       return false;
     }
     sharedFileOpen_ = true;

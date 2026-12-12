@@ -30,6 +30,8 @@ class TxtReaderMenuActivity final : public Activity {
   enum class MenuAction {
     GO_TO_PERCENT,
     CHAPTERS,
+    PREV_CHAPTER,
+    NEXT_CHAPTER,
     BOOKMARKS,
     TOGGLE_BOOKMARK,
     TEXT_SETTINGS,

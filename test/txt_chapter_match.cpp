@@ -15,7 +15,7 @@ static std::string titleOf(const char* s) {
   TxtChapterHit out;
   const auto* b = reinterpret_cast<const uint8_t*>(s);
   assert(txtLineIsChapter(b, std::strlen(s), out));
-  return out.title;
+  return std::string(out.title, out.titleLen);
 }
 
 int main() {

@@ -1246,6 +1246,35 @@ void TxtReaderActivity::openReaderMenu() {
                                    });
             return;
           }
+          case TxtReaderMenuActivity::MenuAction::PREV_CHAPTER:
+          case TxtReaderMenuActivity::MenuAction::NEXT_CHAPTER: {
+            const bool forward =
+                menu.action == static_cast<int>(TxtReaderMenuActivity::MenuAction::NEXT_CHAPTER);
+            uint32_t target = 0;
+            bool found = false;
+            TxtChapterList list = loadTxtChapters(*txt);
+            if (list.offsets != nullptr) {
+              if (forward) {
+                for (size_t i = 0; i < list.count; i++) {
+                  if (list.offsets[i] > pageStartOffset_) {
+                    target = list.offsets[i];
+                    found = true;
+                    break;
+                  }
+                }
+              } else {
+                for (size_t i = 0; i < list.count; i++) {
+                  if (list.offsets[i] >= pageStartOffset_) break;
+                  target = list.offsets[i];
+                  found = true;
+                }
+              }
+            }
+            releaseTxtChapters(list);
+            if (found) jumpToOffset(target);
+            else requestUpdate();
+            return;
+          }
           case TxtReaderMenuActivity::MenuAction::GO_TO_PERCENT: {
             const size_t size = txt->getFileSize();
             const int initial = size != 0 ? static_cast<int>(pageStartOffset_ * 100 / size) : 0;

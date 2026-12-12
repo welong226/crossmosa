@@ -2,7 +2,7 @@
 
 #include <Txt.h>
 
-#include <vector>
+#include <atomic>
 
 #include "../Activity.h"
 #include "TxtChapterScan.h"
@@ -12,7 +12,9 @@ class TxtChapterListActivity final : public Activity {
   Txt* txt;
   size_t currentOffset;
   ButtonNavigator buttonNavigator;
-  std::vector<TxtChapter> chapters;
+  TxtChapterList chapters;
+  std::atomic<bool> scanDone{false};
+  bool ready = false;
   int selectorIndex = 0;
 
  public:
@@ -24,4 +26,5 @@ class TxtChapterListActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  bool handleHomeGesture() override { return !ready; }
 };

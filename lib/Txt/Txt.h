@@ -9,6 +9,7 @@
 
 class Txt {
   std::string filepath;
+  std::string contentPath_;  // 實際拿來排版的檔。非 UTF-8 時指向快取裡轉好的 utf8.txt
   std::string cacheBasePath;
   std::string cachePath;
   bool loaded = false;

@@ -1,5 +1,7 @@
 #include "TxtChapterMatch.h"
 
+#include <cstring>
+
 namespace {
 
 bool nextCp(const uint8_t* s, size_t n, size_t& i, uint32_t& cp) {
@@ -61,7 +63,7 @@ bool isNumeral(uint32_t cp) {
   }
 }
 
-std::string trimCopy(const uint8_t* bytes, size_t length) {
+void copyTrimmed(const uint8_t* bytes, size_t length, TxtChapterHit& out) {
   size_t begin = 0;
   while (begin < length) {
     size_t i = begin;
@@ -73,7 +75,14 @@ std::string trimCopy(const uint8_t* bytes, size_t length) {
   while (end > begin && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t' || bytes[end - 1] == '\r')) {
     end--;
   }
-  return std::string(reinterpret_cast<const char*>(bytes + begin), end - begin);
+  size_t n = end - begin;
+  if (n > 48) {
+    n = 48;
+    while (n > 0 && (bytes[begin + n] & 0xC0) == 0x80) n--;
+  }
+  out.titleLen = static_cast<uint8_t>(n);
+  if (n > 0) memcpy(out.title, bytes + begin, n);
+  out.title[n] = 0;
 }
 
 }  // namespace
@@ -102,7 +111,6 @@ bool txtLineIsChapter(const uint8_t* bytes, size_t length, TxtChapterHit& out) {
     if (!separator) return false;
   }
 
-  out.title = trimCopy(bytes, length);
-  if (out.title.empty()) return false;
-  return true;
+  copyTrimmed(bytes, length, out);
+  return out.titleLen > 0;
 }

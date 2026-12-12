@@ -27,6 +27,8 @@ std::vector<TxtReaderMenuActivity::MenuItem> TxtReaderMenuActivity::buildMenuIte
   // 同時也是「進度掉了找得回來」的安全網。
   items.push_back({MenuAction::GO_TO_PERCENT, StrId::STR_GO_TO_PERCENT});
   items.push_back({MenuAction::CHAPTERS, StrId::STR_SELECT_CHAPTER});
+  items.push_back({MenuAction::PREV_CHAPTER, StrId::STR_PREV_CHAPTER});
+  items.push_back({MenuAction::NEXT_CHAPTER, StrId::STR_NEXT_CHAPTER});
   // v286：**txt 原本沒有這個入口**，所以閱讀中只能改字級 —— 字型家族、行距、對齊、邊距
   //   都得退出去走「設定 → 閱讀」。那不是刻意的取捨，是漏的（EPUB 從一開始就有）。
   //   ⚠️ 而 v284 起 txt 才第一次吃「行距」設定，沒有入口的代價因此變大。

@@ -2,113 +2,97 @@
 
 #include <HalStorage.h>
 #include <Logging.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "TxtChapterMatch.h"
 
 namespace {
 
-constexpr uint32_t kMagic = 0x31484354;  // 'TCH1' little-endian
-constexpr size_t kMaxChapters = 800;
+constexpr uint32_t kMagic = 0x32484354;  // 'TCH2' little-endian
+constexpr size_t kMaxChapters = 2048;
 constexpr size_t kMaxTitleBytes = 48;
 constexpr size_t kMaxLineBytes = 180;
+constexpr size_t kRecord = 4 + 1 + kMaxTitleBytes;
 
-void trimTitle(std::string& title) {
-  if (title.size() <= kMaxTitleBytes) return;
-  size_t n = kMaxTitleBytes;
-  while (n > 0 && (static_cast<unsigned char>(title[n]) & 0xC0) == 0x80) n--;
-  title.resize(n);
+void write32(uint8_t* b, uint32_t v) {
+  b[0] = static_cast<uint8_t>(v);
+  b[1] = static_cast<uint8_t>(v >> 8);
+  b[2] = static_cast<uint8_t>(v >> 16);
+  b[3] = static_cast<uint8_t>(v >> 24);
 }
 
-bool writeCache(const std::string& path, uint32_t fileSize, const std::vector<TxtChapter>& chapters) {
-  std::string blob;
-  blob.reserve(8 + chapters.size() * 24);
-  auto append32 = [&](uint32_t v) {
-    blob.push_back(static_cast<char>(v));
-    blob.push_back(static_cast<char>(v >> 8));
-    blob.push_back(static_cast<char>(v >> 16));
-    blob.push_back(static_cast<char>(v >> 24));
-  };
-  append32(kMagic);
-  append32(fileSize);
-  const auto count = static_cast<uint16_t>(std::min(chapters.size(), kMaxChapters));
-  blob.push_back(static_cast<char>(count));
-  blob.push_back(static_cast<char>(count >> 8));
-  for (uint16_t i = 0; i < count; i++) {
-    append32(chapters[i].offset);
-    const auto n = static_cast<uint8_t>(std::min(chapters[i].title.size(), kMaxTitleBytes));
-    blob.push_back(static_cast<char>(n));
-    blob.append(chapters[i].title, 0, n);
-  }
+uint32_t read32(const uint8_t* b) { return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); }
 
-  const std::string tmp = path + ".tmp";
-  {
-    HalFile f;
-    if (!Storage.openFileForWrite("TCH", tmp, f)) return false;
-    if (f.write(reinterpret_cast<const uint8_t*>(blob.data()), blob.size()) != blob.size()) return false;
-    f.flush();
-  }
-  Storage.remove(path.c_str());
-  return Storage.rename(tmp.c_str(), path.c_str());
-}
-
-bool readCache(const std::string& path, uint32_t fileSize, std::vector<TxtChapter>& out) {
-  HalFile f;
-  if (!Storage.openFileForRead("TCH", path, f)) return false;
-  uint8_t head[10];
-  if (f.read(head, sizeof(head)) != sizeof(head)) return false;
-  const uint32_t magic = head[0] | (head[1] << 8) | (head[2] << 16) | (head[3] << 24);
-  const uint32_t size = head[4] | (head[5] << 8) | (head[6] << 16) | (head[7] << 24);
-  const uint16_t count = head[8] | (head[9] << 8);
-  if (magic != kMagic || size != fileSize || count > kMaxChapters) return false;
-  out.clear();
-  out.reserve(count);
-  for (uint16_t i = 0; i < count; i++) {
-    uint8_t rec[5];
-    if (f.read(rec, sizeof(rec)) != sizeof(rec)) return false;
-    TxtChapter ch;
-    ch.offset = rec[0] | (rec[1] << 8) | (rec[2] << 16) | (rec[3] << 24);
-    const uint8_t n = rec[4];
-    ch.title.resize(n);
-    if (n > 0 && f.read(reinterpret_cast<uint8_t*>(&ch.title[0]), n) != n) return false;
-    out.push_back(std::move(ch));
+bool readFull(HalFile& f, uint8_t* dst, size_t n) {
+  size_t got = 0;
+  while (got < n) {
+    const int r = f.read(dst + got, n - got);
+    if (r <= 0) return false;
+    got += static_cast<size_t>(r);
   }
   return true;
 }
 
-std::vector<TxtChapter> scan(const Txt& txt) {
-  std::vector<TxtChapter> chapters;
+bool writeHeader(HalFile& f, uint32_t fileSize, uint16_t count) {
+  uint8_t head[10];
+  write32(head, kMagic);
+  write32(head + 4, fileSize);
+  head[8] = static_cast<uint8_t>(count);
+  head[9] = static_cast<uint8_t>(count >> 8);
+  return f.write(head, sizeof(head)) == sizeof(head);
+}
+
+bool writeRecord(HalFile& f, uint32_t offset, const TxtChapterHit& hit) {
+  uint8_t rec[kRecord] = {};
+  write32(rec, offset);
+  rec[4] = hit.titleLen;
+  if (hit.titleLen > 0) memcpy(rec + 5, hit.title, hit.titleLen);
+  return f.write(rec, sizeof(rec)) == sizeof(rec);
+}
+
+size_t scan(const Txt& txt, HalFile& out) {
   const size_t fileSize = txt.getFileSize();
-  std::vector<uint8_t> buf(4096);
-  std::string line;
-  line.reserve(kMaxLineBytes);
+  constexpr size_t kChunk = 1024;
+  uint8_t* buf = static_cast<uint8_t*>(malloc(kChunk));
+  if (!buf) return 0;
+  char line[kMaxLineBytes];
+  size_t lineLen = 0;
   size_t lineStart = 0;
   bool skippingLong = false;
+  size_t found = 0;
 
   auto consider = [&](size_t start) {
-    if (skippingLong || chapters.size() >= kMaxChapters) return;
+    if (skippingLong || found >= kMaxChapters || start > 0xFFFFFFFFu) return;
     TxtChapterHit hit;
-    if (!txtLineIsChapter(reinterpret_cast<const uint8_t*>(line.data()), line.size(), hit)) return;
-    trimTitle(hit.title);
-    if (start > 0xFFFFFFFFu) return;
-    chapters.push_back(TxtChapter{static_cast<uint32_t>(start), std::move(hit.title)});
+    if (!txtLineIsChapter(reinterpret_cast<const uint8_t*>(line), lineLen, hit)) return;
+    if (!writeRecord(out, static_cast<uint32_t>(start), hit)) return;
+    found++;
   };
 
   size_t pos = 0;
-  while (pos < fileSize && chapters.size() < kMaxChapters) {
-    const size_t n = std::min(buf.size(), fileSize - pos);
-    if (!txt.readContentExact(buf.data(), pos, n)) break;
+  size_t sinceYield = 0;
+  while (pos < fileSize && found < kMaxChapters) {
+    const size_t n = std::min(kChunk, fileSize - pos);
+    if (!txt.readContentExact(buf, pos, n)) break;
+    sinceYield += n;
+    if (sinceYield >= 32768) {
+      sinceYield = 0;
+      vTaskDelay(1);
+    }
     for (size_t i = 0; i < n; i++) {
       if (buf[i] == '\n') {
         consider(lineStart);
-        line.clear();
+        lineLen = 0;
         skippingLong = false;
         lineStart = pos + i + 1;
       } else if (!skippingLong) {
-        if (line.size() < kMaxLineBytes) {
-          line.push_back(static_cast<char>(buf[i]));
+        if (lineLen < kMaxLineBytes) {
+          line[lineLen++] = static_cast<char>(buf[i]);
         } else {
           skippingLong = true;
         }
@@ -116,26 +100,82 @@ std::vector<TxtChapter> scan(const Txt& txt) {
     }
     pos += n;
   }
-  if (!line.empty() && !skippingLong) consider(lineStart);
-  return chapters;
+  if (lineLen > 0 && !skippingLong) consider(lineStart);
+  free(buf);
+  return found;
+}
+
+bool loadOffsets(const std::string& path, uint32_t fileSize, TxtChapterList& out) {
+  HalFile f;
+  if (!Storage.openFileForRead("TCH", path, f)) return false;
+  uint8_t head[10];
+  if (!readFull(f, head, sizeof(head))) return false;
+  const uint16_t count = head[8] | (head[9] << 8);
+  if (read32(head) != kMagic || read32(head + 4) != fileSize || count > kMaxChapters) return false;
+  if (count == 0) {
+    out.count = 0;
+    return true;
+  }
+  auto* offsets = static_cast<uint32_t*>(malloc(count * sizeof(uint32_t)));
+  if (!offsets) return false;
+  for (uint16_t i = 0; i < count; i++) {
+    uint8_t rec[kRecord];
+    if (!readFull(f, rec, sizeof(rec))) {
+      free(offsets);
+      return false;
+    }
+    offsets[i] = read32(rec);
+  }
+  out.offsets = offsets;
+  out.count = count;
+  out.path = path;
+  return true;
 }
 
 }  // namespace
 
-std::vector<TxtChapter> loadTxtChapters(const Txt& txt) {
+void releaseTxtChapters(TxtChapterList& list) {
+  free(list.offsets);
+  list.offsets = nullptr;
+  list.count = 0;
+  list.path.clear();
+}
+
+std::string txtChapterTitle(const TxtChapterList& list, size_t index) {
+  if (!list.offsets || index >= list.count || list.path.empty()) return {};
+  HalFile f;
+  if (!Storage.openFileForRead("TCH", list.path, f)) return {};
+  if (!f.seek(10 + index * kRecord)) return {};
+  uint8_t rec[kRecord];
+  if (!readFull(f, rec, sizeof(rec))) return {};
+  const uint8_t n = rec[4] > kMaxTitleBytes ? 0 : rec[4];
+  return std::string(reinterpret_cast<char*>(rec + 5), n);
+}
+
+TxtChapterList loadTxtChapters(const Txt& txt) {
+  TxtChapterList list;
   const size_t fileSize = txt.getFileSize();
+  if (fileSize > 0xFFFFFFFFu) return list;
   const std::string path = txt.getCachePath() + "/chapters.bin";
-  std::vector<TxtChapter> chapters;
-  if (fileSize <= 0xFFFFFFFFu && readCache(path, static_cast<uint32_t>(fileSize), chapters)) {
-    return chapters;
+  if (loadOffsets(path, static_cast<uint32_t>(fileSize), list)) {
+    LOG_DBG("TCH", "chapters=%u cached", static_cast<unsigned>(list.count));
+    return list;
   }
+  releaseTxtChapters(list);
   txt.setupCacheDir();
-  chapters = scan(txt);
-  if (fileSize <= 0xFFFFFFFFu) {
-    if (!writeCache(path, static_cast<uint32_t>(fileSize), chapters)) {
-      LOG_ERR("TCH", "failed to cache chapter list");
-    }
+  const std::string tmp = path + ".tmp";
+  {
+    HalFile out;
+    if (!Storage.openFileForWrite("TCH", tmp, out)) return list;
+    if (!writeHeader(out, static_cast<uint32_t>(fileSize), 0)) return list;
+    const size_t found = scan(txt, out);
+    if (!out.seek(0) || !writeHeader(out, static_cast<uint32_t>(fileSize), static_cast<uint16_t>(found))) return list;
+    out.flush();
+    out.close();
   }
-  LOG_DBG("TCH", "chapters=%u", static_cast<unsigned>(chapters.size()));
-  return chapters;
+  Storage.remove(path.c_str());
+  if (!Storage.rename(tmp.c_str(), path.c_str())) return list;
+  loadOffsets(path, static_cast<uint32_t>(fileSize), list);
+  LOG_DBG("TCH", "chapters=%u", static_cast<unsigned>(list.count));
+  return list;
 }
